@@ -1,0 +1,19 @@
+{
+  "settings": {"number_of_shards": 1, "number_of_replicas": 0},
+  "mappings": {
+    "dynamic": false,
+    "properties": {
+      "auth_result": {"type":"keyword"},
+      "@timestamp": {"type":"date"},
+      "timestamp": {"type":"date"},
+      "event_id": {"type":"keyword"},
+      "username": {"type":"keyword"},
+      "source_ip": {"type":"ip"},
+      "action": {"type":"keyword"},
+      "status": {"type":"keyword"},
+      "reason": {"type":"keyword"},
+      "service": {"type":"keyword"},
+      "tags": {"type":"keyword"}
+    }
+  }
+}

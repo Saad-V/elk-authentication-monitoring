@@ -1,0 +1,27 @@
+.env
+.env.*
+!.env.example
+*.crt
+*.pem
+*.key
+*.p12
+*.zip
+data/
+*.jsonl
+*.sincedb*
+__pycache__/
+*.pyc
+
+# Local credentials, certificate stores and runtime output
+secrets/
+credentials/
+credentials.json
+certs/
+*.cer
+*.pfx
+*.jks
+*.keystore
+*.log
+*.pid
+.sincedb*
+logstash/data/

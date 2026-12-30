@@ -1,0 +1,198 @@
+# 1. All records
+GET zetavion-auth-logs/_count
+{}
+
+# 2. Failed logins
+GET zetavion-auth-logs/_count
+{
+  "query": {
+    "term": {
+      "auth_result": "failed_login"
+    }
+  }
+}
+
+# 3. Successful logins
+GET zetavion-auth-logs/_count
+{
+  "query": {
+    "term": {
+      "auth_result": "successful_login"
+    }
+  }
+}
+
+# 4. Unclassified records
+GET zetavion-auth-logs/_count
+{
+  "query": {
+    "term": {
+      "auth_result": "unclassified"
+    }
+  }
+}
+
+# 5. Latest failures
+GET zetavion-auth-logs/_search
+{
+  "size": 10,
+  "query": {
+    "term": {
+      "auth_result": "failed_login"
+    }
+  },
+  "sort": [
+    {
+      "@timestamp": "desc"
+    },
+    {
+      "event_id": "asc"
+    }
+  ],
+  "_source": [
+    "event_id",
+    "username",
+    "source_ip",
+    "reason",
+    "@timestamp"
+  ]
+}
+
+# 6. Rolling last 24 hours at query time
+GET zetavion-auth-logs/_count
+{
+  "query": {
+    "bool": {
+      "filter": [
+        {
+          "term": {
+            "auth_result": "failed_login"
+          }
+        },
+        {
+          "range": {
+            "@timestamp": {
+              "gte": "now-24h",
+              "lte": "now"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
+# 7. Top ten sources
+GET zetavion-auth-logs/_search
+{
+  "size": 0,
+  "query": {
+    "term": {
+      "auth_result": "failed_login"
+    }
+  },
+  "aggs": {
+    "sources": {
+      "terms": {
+        "field": "source_ip",
+        "size": 10
+      }
+    }
+  }
+}
+
+# 8. UTC five-minute intervals
+GET zetavion-auth-logs/_search
+{
+  "size": 0,
+  "query": {
+    "term": {
+      "auth_result": "failed_login"
+    }
+  },
+  "aggs": {
+    "timeline": {
+      "date_histogram": {
+        "field": "@timestamp",
+        "fixed_interval": "5m",
+        "min_doc_count": 0
+      }
+    }
+  }
+}
+
+# 9. Failure reasons
+GET zetavion-auth-logs/_search
+{
+  "size": 0,
+  "query": {
+    "term": {
+      "auth_result": "failed_login"
+    }
+  },
+  "aggs": {
+    "reasons": {
+      "terms": {
+        "field": "reason"
+      }
+    }
+  }
+}
+
+# 10. High-volume intervals across all IPs (at least 20)
+GET zetavion-auth-logs/_search
+{
+  "size": 0,
+  "query": {
+    "term": {
+      "auth_result": "failed_login"
+    }
+  },
+  "aggs": {
+    "spikes": {
+      "date_histogram": {
+        "field": "@timestamp",
+        "fixed_interval": "5m",
+        "min_doc_count": 0
+      },
+      "aggs": {
+        "high": {
+          "bucket_selector": {
+            "buckets_path": {
+              "n": "_count"
+            },
+            "script": "params.n >= 20"
+          }
+        }
+      }
+    }
+  }
+}
+
+# 11. Per-IP fixed five-minute counts
+GET zetavion-auth-logs/_search
+{
+  "size": 0,
+  "query": {
+    "term": {
+      "auth_result": "failed_login"
+    }
+  },
+  "aggs": {
+    "ips": {
+      "terms": {
+        "field": "source_ip",
+        "size": 50
+      },
+      "aggs": {
+        "times": {
+          "date_histogram": {
+            "field": "@timestamp",
+            "fixed_interval": "5m",
+            "min_doc_count": 1
+          }
+        }
+      }
+    }
+  }
+}

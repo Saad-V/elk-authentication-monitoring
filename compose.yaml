@@ -1,0 +1,125 @@
+x-check: &check
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 60s
+
+services:
+  certificates:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+    user: "0"
+    mem_limit: 768m
+    volumes:
+      - server:/server
+      - trust:/trust
+    entrypoint: [bash, -ec]
+    command:
+      - |
+        if [ ! -s /trust/ca.crt ]; then
+          bin/elasticsearch-certutil ca --silent --pem --out /tmp/ca.zip
+          unzip -q /tmp/ca.zip -d /tmp
+          bin/elasticsearch-certutil cert --silent --pem --name es --dns elasticsearch,localhost --ip 127.0.0.1 --ca-cert /tmp/ca/ca.crt --ca-key /tmp/ca/ca.key --out /tmp/es.zip
+          unzip -qo /tmp/es.zip -d /server
+          chmod 640 /server/es/*
+          cp /tmp/ca/ca.crt /trust/ca.crt
+        fi
+    tmpfs: [/tmp:exec]
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+    depends_on:
+      certificates: {condition: service_completed_successfully}
+    mem_limit: 2304m
+    environment:
+      discovery.type: single-node
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?Run init.ps1}
+      xpack.license.self_generated.type: basic
+      xpack.security.enabled: "true"
+      xpack.security.authc.api_key.enabled: "true"
+      xpack.security.transport.ssl.enabled: "true"
+      xpack.security.transport.ssl.key: server/es/es.key
+      xpack.security.transport.ssl.certificate: server/es/es.crt
+      xpack.security.transport.ssl.certificate_authorities: trust/ca.crt
+      xpack.security.http.ssl.enabled: "true"
+      xpack.security.http.ssl.key: server/es/es.key
+      xpack.security.http.ssl.certificate: server/es/es.crt
+    ports: ["127.0.0.1:9200:9200"]
+    volumes:
+      - data:/usr/share/elasticsearch/data
+      - server:/usr/share/elasticsearch/config/server:ro
+      - trust:/usr/share/elasticsearch/config/trust:ro
+    healthcheck:
+      <<: *check
+      test: ['CMD-SHELL', 'curl -fsS --cacert config/trust/ca.crt -u "elastic:$$ELASTIC_PASSWORD" "https://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s"']
+
+  setup:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+    mem_limit: 128m
+    volumes:
+      - trust:/trust:ro
+      - ./logstash/config/index.json:/index.json:ro
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?Run init.ps1}
+      LOGSTASH_PASSWORD: ${LOGSTASH_PASSWORD:?Run init.ps1}
+      KIBANA_PASSWORD: ${KIBANA_PASSWORD:?Run init.ps1}
+    entrypoint: [bash, -ec]
+    command:
+      - |
+        printf '{"password":"%s"}' "$$KIBANA_PASSWORD" | curl -fsS --cacert /trust/ca.crt -u "elastic:$$ELASTIC_PASSWORD" -H 'Content-Type: application/json' --data-binary @- https://elasticsearch:9200/_security/user/kibana_system/_password
+
+        api() {
+          curl -fsS --cacert /trust/ca.crt -u "elastic:$$ELASTIC_PASSWORD" -H 'Content-Type: application/json' "$$@"
+        }
+        base=https://elasticsearch:9200
+        if ! api -I "$$base/zetavion-auth-logs" >/dev/null 2>&1; then
+          api -X PUT "$$base/zetavion-auth-logs" --data-binary @/index.json
+        fi
+        api -X PUT "$$base/_security/role/zetavion_writer" -d '{"cluster":["monitor"],"indices":[{"names":["zetavion-auth-logs"],"privileges":["index"]}]}'
+        printf '{"password":"%s","roles":["zetavion_writer"]}' "$$LOGSTASH_PASSWORD" | api -X PUT "$$base/_security/user/zetavion_writer" --data-binary @-
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:9.6.0
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    stop_grace_period: 60s
+    mem_limit: 1664m
+    environment:
+      NODE_OPTIONS: --max-old-space-size=1024
+      ELASTICSEARCH_HOSTS: '["https://elasticsearch:9200"]'
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_PASSWORD:?Run init.ps1}
+      ELASTICSEARCH_SSL_CERTIFICATEAUTHORITIES: /trust/ca.crt
+      XPACK_SECURITY_ENCRYPTIONKEY: ${SESSION_KEY:?Run init.ps1}
+      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${SAVED_OBJECTS_KEY:?Run init.ps1}
+      XPACK_REPORTING_ENCRYPTIONKEY: ${REPORTING_KEY:?Run init.ps1}
+    volumes: ["trust:/trust:ro"]
+    ports: ["127.0.0.1:5601:5601"]
+    healthcheck:
+      <<: *check
+      test: ['CMD-SHELL', 'curl -fsS http://localhost:5601/api/status | grep -q ''"overall":{"level":"available"''']
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:9.6.0
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    mem_limit: 1152m
+    environment:
+      LOGSTASH_PASSWORD: ${LOGSTASH_PASSWORD:?Run init.ps1}
+      LS_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - ./data:/samples:ro
+      - trust:/trust:ro
+      - ./logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./logstash/pipeline:/usr/share/logstash/pipeline:ro
+    ports: ["127.0.0.1:9600:9600"]
+    healthcheck:
+      <<: *check
+      test: ['CMD-SHELL', 'curl -fsS http://localhost:9600/_node/pipelines/main | grep -q ''"main":''']
+
+volumes:
+  server:
+  trust:
+  data:
