@@ -1,6 +1,6 @@
 # Zetavion | Authentication monitoring with Elastic Stack
 
-Run a local foundation for the log monitoring assessment. M2 ingests synthetic authentication events. M3 classifies login outcomes. No alert rules are configured.
+Run a local foundation for the log monitoring assessment. M2 ingests synthetic authentication events. M3 classifies login outcomes. M4 adds a four-panel Kibana dashboard. M5 adds one per-IP failed-login rule.
 
 ## Architecture
 
@@ -164,3 +164,104 @@ The December 2026 sample had 10,000 events with 1,500 failures, 8,500 successes 
 Fixed UTC five-minute buckets include the start and exclude the end. Across all IPs, nine buckets reached 20 failures, forming three adjacent-bucket groups. The peaks were 160 at December 29 11:20, 150 at December 29 19:20 and 154 at December 30 03:20 UTC. The other 280 buckets averaged 2.05 failures including empty buckets. The first and last buckets may be partial.
 
 The per-IP fixed maximum was 9. Sliding windows (t minus five minutes, t] ending at each failure reached 10. Removing events in the nine busy buckets gave a background sliding maximum of 3 per IP. Five or more failures per IP in five minutes is a useful sample threshold. It was reached by 44 of 50 IPs across the bursts, so it is broad. This comparison uses synthetic data and defines background by observed volume. It does not establish a production false-positive rate.
+
+## M4 | Authentication Security Monitoring
+
+[Open the local dashboard](http://127.0.0.1:5601/app/dashboards#/view/1b040cf4-4e9d-4b02-aea4-9849fc90da4f) or find Authentication Security Monitoring under Dashboards in the default space. Sign in using the M1 instructions. If an import changes the ID, use the link printed by the verification script.
+
+The Zetavion Authentication Logs data view targets zetavion-auth-logs with @timestamp as the time field. Each inline Lens panel uses the KQL filter `auth_result: "failed_login"` and counts documents. Clear extra search filters before comparing with Elasticsearch.
+
+| Panel | Reading the chart |
+| --- | --- |
+| Failed Logins &#124; Last 24 Hours | Independent now-24h to now metric, including when the dashboard is set to a historical range |
+| Failed Authentication Activity Over Time | Area chart with empty buckets included, 15-minute intervals |
+| Top 10 Source IP Addresses | Descending source_ip counts with value labels and no Other bucket |
+| Authentication Failure Spikes | Five-minute vertical bars with a dashed red reference at 20 across all addresses |
+
+The final dashboard opens on Last 24 hours. Refresh recalculates the rolling window. The charts follow the time picker. Lens used fixed 15m and 5m intervals in both tested 24-hour ranges. Lens can increase suggested intervals for longer ranges. The spike chart uses a single gold series and a labeled red line because the data-view XY metric color is static. The original background reached 7 per five minutes, while busy buckets started at 46. The line at 20 separates these groups. It is independent of the M5 per-IP rule. The line itself does not trigger alerts.
+
+### Setup and recovery
+
+Use the repository root after M1-M3 setup, including the local CA copy. For a fresh stack, choose either setup or importing the saved objects. Setup creates the data view if missing and updates a matching project dashboard by title and description. It replaces its panel configuration, so export any local edits first. Verify and export leave Kibana unchanged.
+
+~~~powershell
+python scripts/dashboard.py setup
+python scripts/dashboard.py verify
+python scripts/dashboard.py export
+~~~
+
+To restore, open Stack Management > Saved Objects > Import and select [the unmodified NDJSON](kibana/exports/authentication-security-monitoring.ndjson). It contains one dashboard with four inline panels and one data view. Elasticsearch data is separate. Do not create copies. Review conflicts and overwrite only the matching project objects, or cancel and use setup. Verify after import. To export manually, select the dashboard in Saved Objects and include related objects. The scripts use the official [Dashboards API](https://www.elastic.co/docs/api/kibana/group/endpoint-dashboards) and [saved object export](https://www.elastic.co/docs/api/kibana/operation/operation-post-saved-objects-export).
+
+### Refresh before a demo
+
+If the static sample has aged out, replace its existing 10,000 slots with a new batch. Do not change the service credentials or delete the index. Run the following commands one at a time and stop on errors.
+
+~~~powershell
+docker compose stop -t 60 logstash
+python scripts/generate_logs.py --seed 42
+docker compose up -d --no-deps --wait --wait-timeout 420 logstash
+(Invoke-RestMethod http://127.0.0.1:9600/_node/stats/pipelines/main).pipelines.main.events
+# Wait for 10,000 output events and index refresh.
+python scripts/verify_ingestion.py
+python scripts/analyze_auth.py
+python scripts/dashboard.py verify
+python scripts/compare_dashboard.py
+~~~
+
+Refresh Kibana. The complete file has 1,500 failures. For an exact comparison use the UTC bounds in the panel's Inspect > Requests view as arguments to compare_dashboard.py. The browser may display local time. The captures below use UTC and a dark browser preference. No global setting was changed.
+
+### Reproducing the two captures
+
+Both batches use seed 42. To reproduce one, add the corresponding --reference argument to the generation command above. The original reference below was reconstructed at millisecond precision and verified against every original row. The original and refreshed events share IDs and cannot coexist in this sample index.
+
+- [Original historical charts](kibana/screenshots/historical.png) used --reference 2026-12-30T06:26:37.010Z and the preceding absolute day. The three five-minute peaks were 160, 150 and 154. The independent metric showed 973 at 2026-12-30T15:13:37.486Z. Replaying the historical data today will not freeze that metric.
+- [Refreshed rolling dashboard](kibana/screenshots/rolling.png) used --reference 2026-12-30T15:14:18.890Z. The screenshot window ended 2026-12-30T15:15:41.722Z. One failure had aged out. All four panels used the same window with 1,499 failures, three prominent bursts, nine five-minute buckets at or above 20 and a maximum of 158. The highest source was 203.0.113.2 with 42. Bucket boundaries explain why the peak changed.
+
+~~~powershell
+# Recheck the rolling screenshot while the refreshed batch is loaded.
+python scripts/compare_dashboard.py 2026-12-29T15:15:41.722Z 2026-12-30T15:15:41.722Z
+~~~
+
+## M5 | Repeated Failed Login Attempts
+
+[Open the rule](http://127.0.0.1:5601/app/management/insightsAndAlerting/triggersActions/rule/d8c72f4a-54a7-455b-b164-502b602b5838) in the default space, or use Stack Management > Rules. Choose Alerts, include recovered in the Status selector and expand the time range to cover the test. Open Alert details to see the group and reason. History shows scheduled executions.
+
+The Basic [Index threshold rule](https://www.elastic.co/docs/explore-analyze/alerting/alerts/rule-type-index-threshold) checks zetavion-auth-logs once per minute. It counts documents matching `auth_result: "failed_login"` over the preceding five minutes of @timestamp, grouped by source_ip. Five or more in one group activates an alert on the first qualifying evaluation. Subsequent matches keep it active. It recovers on a check below five. Kibana schedules checks approximately, so transitions can lag event time. No external actions or connectors are configured.
+
+The top 100 groups cover all 50 sample addresses and both fixture addresses. On larger datasets, lower-ranked groups can be missed. The M3 background rolling maximum was three per IP, compared with ten during bursts. Five gave separation on this synthetic sample. Shared networks, expired credentials or repeated typing errors can trigger false positives. Distributed or slow attempts can evade this rule. The dashboard's 20 line is an aggregate visual guide in fixed five-minute buckets. The rule checks overlapping windows independently per IP.
+
+### Setup and verification from PowerShell
+
+Use the existing local credentials, public CA and M1-M4 setup. The portable definition is CONFIG in scripts/alerting.py. Setup uses a fixed ID and project tag, checks for conflicts, updates a changed definition and enables the rule. Status reads Kibana. History reads the default space's stack alert alias for this rule only (latest 100).
+
+~~~powershell
+python scripts/alerting.py setup
+python scripts/alerting.py status
+python scripts/alerting.py history
+python -u scripts/test_alert.py run
+# After natural recovery, remove only this run's documents.
+python scripts/test_alert.py cleanup
+python scripts/verify_ingestion.py
+python scripts/dashboard.py verify
+~~~
+
+Allow several minutes for real scheduled checks. The test starts a temporary stdin Logstash process inside the existing container with the same filter and authenticated output. The source file is untouched. It sends current UTC synthetic login records, never actual login requests. Watch progress in a second terminal with the following commands.
+
+~~~powershell
+python scripts/test_alert.py counts
+python scripts/alerting.py history
+python scripts/verify_ingestion.py --sample-only
+~~~
+
+Seven temporary documents use service zetavion-m5-test and unique m5- prefixed IDs. They appear in dashboard counts until cleanup. The ignored data/m5-run.json file contains the run token. Keep it until cleanup, including after interrupted tests. Cleanup checks exact IDs and fixture fields and uses Elasticsearch sequence numbers and primary terms for conditional deletes. It leaves Kibana alert history intact. If interrupted, wait for any in-flight Logstash writes to finish before cleanup.
+
+### Evidence from December 30, 2026 (UTC)
+
+| Scheduled check | Result |
+| --- | --- |
+| 17:18:53.617 | Four failures and one success from 192.0.2.241 plus one failure from 198.51.100.242. Zero alerts. |
+| 17:19:53.667 | A fifth failure from 192.0.2.241 produced one active alert. Kibana recorded its start at 17:19:53.581. |
+| 17:20:50.721 and 17:21:50.808 | Same alert remained active, with no new alerts. |
+| 17:22:50.747 | One recovery, zero active. Recorded end 17:22:50.713. The first four failures had expired and one remained. |
+
+[Rule settings](kibana/screenshots/alert-rule.png) | [Active](kibana/screenshots/alert-active.png) | [Recovered](kibana/screenshots/alert-recovered.png)

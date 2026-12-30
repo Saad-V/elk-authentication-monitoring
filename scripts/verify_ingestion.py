@@ -1,4 +1,5 @@
 """Check the complete default dataset using the local Elasticsearch API."""
+import argparse
 import json
 from collections import Counter
 from datetime import datetime
@@ -26,7 +27,10 @@ for key, value in schema["settings"].items():
 for field, spec in schema["mappings"]["properties"].items():
     check(mapping["properties"][field]["type"] == spec["type"], field)
 print("Mappings and shard settings OK")
-count = query("_count")["count"]
+parser = argparse.ArgumentParser()
+parser.add_argument("--sample-only", action="store_true", help="Verify sample IDs during M5 testing")
+selection = {"prefix": {"event_id": "sample-"}} if parser.parse_args().sample_only else {"match_all": {}}
+count = query("_count", {"query": selection})["count"]
 print("Index count:", count)
 check(count == len(rows), "Wait for ingestion or check for stale documents")
 bad = query("_count", {"query": {"terms": {"tags": ["_dateparsefailure", "_jsonparsefailure"]}}})
@@ -35,7 +39,7 @@ check(query("/_cluster/health/" + index)["status"] == "green", "Project health")
 expected = {("login", "failure"): "failed_login", ("login", "success"): "successful_login"}
 docs = []
 versions = Counter()
-page = {"size": 1000, "version": True, "sort": [{"event_id": "asc"}]}
+page = {"query": selection, "size": 1000, "version": True, "sort": [{"event_id": "asc"}]}
 while len(docs) < count:
     result = query("_search", page)
     hits = result["hits"]["hits"]
